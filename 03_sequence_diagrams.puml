@@ -1,0 +1,503 @@
+@startuml SEQ_01_PasserCommande
+' ============================================================
+' DIAGRAMME DE SÉQUENCE 1 — FLUX DE COMMANDE COMPLET
+' Client → Paiement → Préparation → Livraison
+' ============================================================
+
+skinparam backgroundColor #FAFAFA
+skinparam sequence {
+    ArrowColor #1B5E20
+    ActorBorderColor #2E7D32
+    LifeLineBorderColor #4CAF50
+    ParticipantBackgroundColor #E8F5E9
+    ParticipantBorderColor #2E7D32
+    ParticipantFontColor #212121
+    BoxBackgroundColor #F1F8E9
+    DividerBackgroundColor #C8E6C9
+}
+
+title Flux de commande complet — Du panier à la livraison
+
+actor "Client\n(Flutter)" as Client
+participant "API\nASP.NET" as API
+database "SQL Server" as DB
+participant "Stripe\nAPI" as Stripe
+participant "Firebase\nFCM" as FCM
+participant "Back-office\nMagasin" as BO
+actor "Préparateur" as Prep
+actor "Livreur\n(PWA)" as Livreur
+
+== Phase 1 : Navigation & Panier ==
+
+Client -> API : GET /api/products/available?zone={zoneId}
+API -> DB : SELECT StoreInventory\nWHERE IsPublished = true\nAND AvailableQuantity > 0
+DB --> API : Liste produits disponibles
+API --> Client : Catalogue filtré par zone
+
+Client -> Client : Ajoute produits au panier
+Client -> API : POST /api/cart/validate
+API -> DB : Vérifier stocks disponibles
+DB --> API : Stocks confirmés
+API --> Client : Panier validé (ou articles épuisés)
+
+== Phase 2 : Commande & Paiement Stripe ==
+
+Client -> API : POST /api/orders
+note right of API
+    Crée Order (status: Pending)
+    Crée OrderItems
+    Réserve les stocks (AvailableQuantity--)
+end note
+API -> DB : INSERT Order + OrderItems\nUPDATE StoreInventory
+DB --> API : Order créée (OrderNumber)
+API -> Stripe : POST /v1/payment_intents\n{amount, currency: "eur",\npayment_method_types:\n["card", "bancontact"]}
+Stripe --> API : PaymentIntent {client_secret}
+API --> Client : {orderId, clientSecret}
+
+Client -> Stripe : Confirme le paiement\n(carte ou Bancontact)
+Stripe -> Stripe : Traitement 3D Secure\nsi nécessaire
+Stripe --> Client : Paiement réussi
+
+Stripe -> API : Webhook: payment_intent.succeeded
+note right of API
+    Mise à jour Order.Status → Paid
+    Crée Payment record
+    Déclenche le workflow de préparation
+end note
+API -> DB : UPDATE Order SET Status = 'Paid'\nINSERT Payment
+API -> FCM : Push notification client\n"Commande confirmée !"
+FCM --> Client : 🔔 Notification push
+
+== Phase 3 : Préparation (la nuit) ==
+
+API -> FCM : Push notification back-office\n"Nouvelle commande à préparer"
+FCM --> BO : 🔔 Alerte nouvelle commande
+
+Prep -> BO : Consulte les commandes\nà préparer
+BO -> API : GET /api/orders?status=Paid
+API -> DB : SELECT Orders WHERE Status = 'Paid'
+DB --> API : Liste commandes
+API --> BO : Commandes du soir
+
+loop Pour chaque commande
+    Prep -> Prep : Collecte les produits\nen chambre froide
+    Prep -> Prep : Emballe dans sac isotherme\n+ étiquette commande
+    Prep -> BO : Marque "Préparé"
+    BO -> API : PUT /api/orders/{id}/status\n{status: "Preparing" → "ReadyForCollection"}
+    API -> DB : UPDATE Order + INSERT TraceabilityLog\n(température, heure collecte)
+end
+
+== Phase 4 : Livraison (matin 6h-11h) ==
+
+API -> API : Assigne chaque commande\nà une zone (géolocalisation)
+API -> API : Assignation automatique\nlivreurs par zone
+API -> DB : INSERT Delivery\n(status: Assigned)
+
+note right of API
+    Calcul itinéraire par zone :
+    Entrepôt → commande la plus proche
+    → commande la plus éloignée
+    (ordre de proximité croissante)
+    Le livreur reçoit toutes les
+    commandes de sa zone.
+end note
+
+API -> FCM : Push notification livreur\n"Livraisons assignées\ndans ta zone"
+FCM --> Livreur : 🔔 Nouvelles livraisons
+
+Livreur -> API : GET /api/deliveries/mine
+API --> Livreur : Liste livraisons + itinéraire\n(trié par proximité à l'entrepôt)
+
+Livreur -> Livreur : Se rend à l'entrepôt\nRécupère les colis
+
+Livreur -> API : PUT /api/deliveries/{id}/pickup
+note right of API
+    Delivery.Status → InTransit
+    Order.Status → InDelivery
+    Démarre le tracking GPS
+end note
+API -> DB : UPDATE Delivery + Order
+API -> FCM : Push client\n"Votre livreur est en route !"
+FCM --> Client : 🔔 + suivi temps réel
+
+loop Pour chaque livraison
+    Livreur -> API : PUT /api/deliveries/{id}/location\n{lat, lng} (toutes les 30s)
+    API -> DB : UPDATE Delivery coordinates
+    Client -> API : GET /api/deliveries/{id}/track\n(WebSocket ou polling)
+    API --> Client : Position temps réel livreur
+
+    Livreur -> Livreur : Arrive chez le client
+
+    alt Client présent
+    Livreur -> API : PUT /api/deliveries/{id}/complete\n{proofPhoto, signature?}
+    note right of API
+        Delivery.Status → Delivered
+        Order.Status → Delivered
+        INSERT TraceabilityLog (heure livraison)
+    end note
+    API -> DB : UPDATE Delivery + Order\nINSERT TraceabilityLog
+    API -> FCM : Push client\n"Commande livrée ! Bon appétit 🥕"
+    FCM --> Client : 🔔 Livraison confirmée
+
+    else Client absent
+    Livreur -> Livreur : Appelle le client\npar téléphone
+    Livreur -> Livreur : Attend 5 minutes
+
+    alt Client revenu dans les 5 min
+    Livreur -> API : PUT /api/deliveries/{id}/complete\n{proofPhoto, signature?}
+    API -> DB : UPDATE Delivery + Order\nINSERT TraceabilityLog
+    API -> FCM : Push client\n"Commande livrée ! Bon appétit 🥕"
+
+    else Client toujours absent après 5 min
+    Livreur -> API : PUT /api/deliveries/{id}/fail\n{reason: "client_absent_after_5min"}
+    note right of API
+        Delivery.Status → Failed
+        Order.Status → Cancelled
+        Après appel + 5 min d'attente,
+        la plateforme n'est plus
+        responsable de la commande.
+    end note
+    API -> DB : UPDATE Delivery + Order
+    API -> FCM : Push client\n"Livraison échouée : absence\naprès 5 min d'attente."
+    FCM --> Client : 🔔 Livraison échouée
+    end
+
+    end
+end
+
+== Phase 5 : Post-livraison ==
+
+Client -> API : POST /api/deliveries/{id}/rate\n{rating: 5, comment: "Rapide !"}
+API -> DB : UPDATE Delivery\nUPDATE DeliveryPerson.AverageRating
+
+@enduml
+
+
+@startuml SEQ_02_MagasinCochage
+' ============================================================
+' DIAGRAMME DE SÉQUENCE 2 — COCHAGE MAGASIN
+' Le magasin coche les produits disponibles (avant 17h)
+' ============================================================
+
+skinparam backgroundColor #FAFAFA
+skinparam sequence {
+    ArrowColor #FF9800
+    ParticipantBackgroundColor #FFF3E0
+    ParticipantBorderColor #E65100
+}
+
+title Flux de cochage magasin — Mise en ligne des produits
+
+actor "Employé\nMagasin" as Emp
+participant "Back-office\nAngular\n(tablette)" as BO
+participant "API\nASP.NET" as API
+database "SQL Server" as DB
+participant "Firebase\nFCM" as FCM
+actor "Clients\nabonnés" as Clients
+
+== Connexion (début de journée ou avant 17h) ==
+
+Emp -> BO : Se connecte\n(identifiant magasin + PIN)
+BO -> API : POST /api/auth/store-login\n{storeId, pin}
+API -> DB : Vérifie credentials
+DB --> API : Store + User validés
+API --> BO : Token JWT + catalogue du magasin
+
+== Cochage des produits disponibles ==
+
+BO -> API : GET /api/stores/{id}/catalog
+API -> DB : SELECT ProductTemplates\nORDER BY Category
+DB --> API : Catalogue complet\n(toutes catégories)
+API --> BO : Liste des produits\navec cases à cocher
+
+Emp -> BO : Coche "Œufs 12 pièces"\nSélectionne "Haut de gamme"\nQuantité: 5
+
+Emp -> BO : Coche "Poulet entier"\nSélectionne "Milieu de gamme"\nQuantité: 3
+
+Emp -> BO : Coche "Yaourt x4"\nSélectionne "Bas de gamme"\nQuantité: 10
+
+note over Emp, BO
+    L'employé ne saisit PAS les prix.
+    Il coche le produit, choisit la gamme
+    (bas/milieu/haut) et la quantité.
+    Le prix est prédéfini dans le système.
+end note
+
+== Publication ==
+
+Emp -> BO : Clique "Publier l'offre du jour"
+BO -> API : POST /api/stores/{id}/inventory/publish\n{items: [{productId, range, qty}, ...]}
+API -> DB : INSERT/UPDATE StoreInventory\nSET IsPublished = true
+DB --> API : Inventaire publié
+API --> BO : ✅ "8 produits publiés\nsur la plateforme"
+
+API -> API : Détecte les produits\ndemandés par les abonnés
+API -> FCM : Push notification\naux clients de la zone\n"Nouveaux produits dispo\nchez Delhaize Ixelles !"
+FCM --> Clients : 🔔 Produits disponibles
+
+== Fin de journée (après collecte) ==
+
+BO -> API : GET /api/stores/{id}/inventory/today
+API --> BO : Récapitulatif:\n- 8 produits publiés\n- 6 commandés\n- 2 invendus
+note over Emp
+    Les invendus sont signalés
+    pour don aux associations
+    partenaires (volet social)
+end note
+
+@enduml
+
+
+@startuml SEQ_03_Abonnement
+' ============================================================
+' DIAGRAMME DE SÉQUENCE 3 — ABONNEMENT RÉCURRENT
+' Création et renouvellement d'abonnement via Stripe
+' ============================================================
+
+skinparam backgroundColor #FAFAFA
+skinparam sequence {
+    ArrowColor #9C27B0
+    ParticipantBackgroundColor #F3E5F5
+    ParticipantBorderColor #7B1FA2
+}
+
+title Flux d'abonnement récurrent — Panier récurrent
+
+actor "Client" as Client
+participant "API\nASP.NET" as API
+database "SQL Server" as DB
+participant "Stripe\nBilling" as Stripe
+
+== Souscription ==
+
+Client -> API : POST /api/subscriptions\n{plan: "Monthly",\npreferredDay: "Mercredi",\ncategories: ["Fruits", "Crèmerie"],\naddressId}
+API -> Stripe : POST /v1/customers\nPOST /v1/subscriptions\n{price: price_monthly,\npayment_behavior: "default_incomplete"}
+Stripe --> API : {subscriptionId, clientSecret}
+API -> DB : INSERT Subscription\n(status: Active)
+API --> Client : {subscriptionId, clientSecret}
+
+Client -> Stripe : Confirme paiement initial
+Stripe --> Client : ✅ Abonnement actif
+
+== Renouvellement automatique (selon la fréquence du plan) ==
+
+Stripe -> API : Webhook: invoice.paid
+API -> API : Génère une commande\nautomatique basée sur\nles catégories préférées\net le stock disponible
+API -> DB : INSERT Order\n(IsSubscriptionOrder = true)
+API -> DB : SELECT StoreInventory\nWHERE Category IN (préférences)\nAND zone = client.zone
+
+note over API
+    L'algorithme sélectionne les meilleurs
+    produits disponibles dans les catégories
+    choisies par l'abonné, en respectant
+    un panier d'environ 30€ de valeur
+    (= 15€ facturé à -50%)
+end note
+
+API --> Client : 🔔 "Votre panier récurrent\nest prêt ! Livraison mercredi"
+
+@enduml
+
+
+@startuml SEQ_04_ColisSurprise
+' ============================================================
+' DIAGRAMME DE SÉQUENCE 4 — FORFAIT COLIS SURPRISE
+' Souscription et distribution de colis surprise mensuels
+' ============================================================
+
+skinparam backgroundColor #FAFAFA
+skinparam sequence {
+    ArrowColor #00838F
+    ParticipantBackgroundColor #E0F7FA
+    ParticipantBorderColor #006064
+}
+
+title Flux Forfait Colis Surprise — Souscription & Livraison
+
+actor "Client" as Client
+participant "API\nASP.NET" as API
+database "SQL Server" as DB
+participant "Stripe\nBilling" as Stripe
+participant "Firebase\nFCM" as FCM
+
+== Souscription au forfait ==
+
+Client -> API : GET /api/surprise-box/plans
+API -> DB : SELECT SurpriseBoxPlans\nWHERE IsActive = true
+DB --> API : Liste des forfaits
+API --> Client : Forfaits disponibles\n(Découverte 30€/1, Classique 50€/3, Premium 80€/5)
+
+Client -> API : POST /api/surprise-box/subscribe\n{planId: "classique",\naddressId}
+
+note right of API
+    Forfait Classique :
+    50€/mois → 3 colis surprise
+    Contenu composé par le système
+    selon le stock disponible
+end note
+
+API -> Stripe : POST /v1/customers\nPOST /v1/subscriptions\n{price: price_surprise_classique,\npayment_behavior: "default_incomplete"}
+Stripe --> API : {subscriptionId, clientSecret}
+API -> DB : INSERT SurpriseBoxSubscription\n(status: Active,\nDeliveriesUsedThisMonth: 0)
+API --> Client : {subscriptionId, clientSecret}
+
+Client -> Stripe : Confirme paiement initial
+Stripe --> Client : ✅ Forfait Colis Surprise actif
+
+API -> FCM : Push notification client\n"Bienvenue ! Votre 1er colis\nsurprise arrive bientôt"
+FCM --> Client : 🔔 Confirmation
+
+== Distribution des colis surprise (cycle mensuel) ==
+
+Stripe -> API : Webhook: invoice.paid\n(renouvellement mensuel)
+API -> DB : UPDATE SurpriseBoxSubscription\nSET DeliveriesUsedThisMonth = 0
+
+loop Pour chaque livraison du mois (1 à DeliveriesPerMonth)
+
+    API -> API : Algorithme de composition\ndu colis surprise
+    API -> DB : SELECT StoreInventory\nWHERE zone = client.zone\nAND AvailableQuantity > 0\nORDER BY ExpirationDate ASC
+
+    note over API
+        L'algorithme compose un panier varié :
+        - Diversité de catégories
+        - Priorité aux DLC courtes (anti-gaspi)
+        - Valeur du colis > prix payé par livraison
+        - Prend en compte les notes précédentes
+          du client pour affiner la sélection
+    end note
+
+    API -> DB : INSERT Order\n(IsSubscriptionOrder = true)\nUPDATE SurpriseBoxSubscription\nSET DeliveriesUsedThisMonth++
+    API -> DB : INSERT OrderItems\nUPDATE StoreInventory (réserve stocks)
+
+    API -> FCM : Push client\n"Un colis surprise est en\npréparation ! Livraison bientôt"
+    FCM --> Client : 🔔 Colis surprise en route
+
+    note over API
+        Le colis intègre le flux
+        de préparation et livraison
+        standard (même workflow
+        que les commandes normales)
+    end note
+
+end
+
+== Post-livraison colis surprise ==
+
+Client -> API : POST /api/surprise-box/{id}/rate\n{rating: 4, comment: "Bonne\nsurprise ! Plus de fruits svp"}
+API -> DB : UPDATE Order rating\n+ stocke préférences pour\naffiner les prochains colis
+
+@enduml
+
+
+@startuml SEQ_05_FournisseurB2B
+' ============================================================
+' DIAGRAMME DE SÉQUENCE 5 — FOURNISSEUR B2B
+' Inscription et rachat de grandes quantités
+' (Usines & Professionnels agroalimentaire)
+' ============================================================
+
+skinparam backgroundColor #FAFAFA
+skinparam sequence {
+    ArrowColor #C62828
+    ParticipantBackgroundColor #FFEBEE
+    ParticipantBorderColor #B71C1C
+}
+
+title Flux Fournisseur B2B — Rachat de grandes quantités
+
+actor "Fournisseur\n(Usine/Pro Agro)" as Four
+participant "API\nASP.NET" as API
+database "SQL Server" as DB
+participant "Firebase\nFCM" as FCM
+actor "Admin" as Admin
+
+== Inscription fournisseur ==
+
+Four -> API : POST /api/suppliers/register\n{companyName, contactName,\nemail, phone, vatNumber,\ntype: "Factory",\naddress, description}
+API -> DB : INSERT Supplier\n(IsApproved = false)
+DB --> API : Supplier créé
+API --> Four : ✅ Demande enregistrée\n"En attente de validation"
+
+API -> FCM : Push notification admin\n"Nouveau fournisseur B2B\nen attente de validation"
+FCM --> Admin : 🔔 Nouveau fournisseur
+
+Admin -> API : GET /api/admin/suppliers?status=pending
+API --> Admin : Liste fournisseurs en attente
+
+Admin -> Admin : Vérifie TVA, légitimité,\ncapacité de production
+
+Admin -> API : PUT /api/admin/suppliers/{id}/approve
+API -> DB : UPDATE Supplier\nSET IsApproved = true
+API -> FCM : Push notification fournisseur\n"Votre compte est validé !"
+FCM --> Four : 🔔 Compte activé
+
+== Soumission d'une offre de rachat ==
+
+Four -> API : POST /api/suppliers/bulk-offers\n{productDescription: "Yaourts\nnature Bio - lot de 5000",\ncategoryId: "cremerie",\nquantity: 5000, unit: "pièces",\nproposedPrice: 0.30,\nexpirationDate: "2026-05-15"}
+
+note right of Four
+    Les usines et professionnels
+    agroalimentaire peuvent proposer
+    des lots importants :
+    - Surplus de production
+    - Fin de série
+    - DLC courte
+    - Déstockage
+end note
+
+API -> DB : INSERT BulkPurchaseRequest\n(Status = Pending)
+DB --> API : Request créée
+API --> Four : ✅ Offre soumise\n"En cours d'examen"
+
+API -> FCM : Push notification admin\n"Nouvelle offre de rachat :\n5000 yaourts Bio à 0.30€/pce"
+FCM --> Admin : 🔔 Offre de rachat
+
+== Examen et négociation ==
+
+Admin -> API : GET /api/admin/bulk-offers/{id}
+API --> Admin : Détails de l'offre\n+ profil fournisseur
+
+Admin -> API : PUT /api/admin/bulk-offers/{id}/review
+API -> DB : UPDATE BulkPurchaseRequest\nSET Status = 'UnderReview'
+
+note over Admin
+    L'admin évalue :
+    - Conformité AFSCA (DLC, qualité)
+    - Prix vs marché
+    - Capacité de stockage entrepôt
+    - Demande client dans les zones
+end note
+
+alt Offre acceptée
+    Admin -> API : PUT /api/admin/bulk-offers/{id}/accept\n{adminNotes: "Bon prix,\nforte demande crèmerie"}
+    API -> DB : UPDATE BulkPurchaseRequest\nSET Status = 'Accepted'
+
+    API -> DB : INSERT ProductTemplate (si nouveau)\nINSERT StoreInventory\n(stock grossiste intégré au catalogue)
+
+    note over API
+        Les produits rachetés en gros
+        sont intégrés au catalogue
+        et distribués via :
+        - Commandes clients normales
+        - Colis surprise
+        - Paniers abonnement
+    end note
+
+    API -> FCM : Push fournisseur\n"Offre acceptée !\nContactez-nous pour\nla livraison à l'entrepôt."
+    FCM --> Four : 🔔 Offre acceptée
+
+else Offre rejetée
+    Admin -> API : PUT /api/admin/bulk-offers/{id}/reject\n{adminNotes: "DLC trop courte\npour notre logistique"}
+    API -> DB : UPDATE BulkPurchaseRequest\nSET Status = 'Rejected'
+    API -> FCM : Push fournisseur\n"Offre déclinée : {motif}"
+    FCM --> Four : 🔔 Offre déclinée
+end
+
+== Suivi des demandes ==
+
+Four -> API : GET /api/suppliers/my-offers
+API -> DB : SELECT BulkPurchaseRequests\nWHERE SupplierId = current
+DB --> API : Historique des offres
+API --> Four : Liste des offres\n+ statuts (Pending, Accepted, etc.)
+
+@enduml

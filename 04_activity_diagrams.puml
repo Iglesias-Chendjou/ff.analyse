@@ -1,0 +1,703 @@
+@startuml ACT_01_WorkflowQuotidien
+' ============================================================
+' DIAGRAMME D'ACTIVITÉ — WORKFLOW OPÉRATIONNEL QUOTIDIEN
+' Cycle complet : cochage → commande → collecte → livraison
+' ============================================================
+
+skinparam backgroundColor #FAFAFA
+skinparam activity {
+    BackgroundColor #E8F5E9
+    BorderColor #2E7D32
+    FontColor #212121
+    ArrowColor #1B5E20
+    DiamondBackgroundColor #FFF9C4
+    DiamondBorderColor #F9A825
+}
+
+skinparam partition {
+    BackgroundColor #F5F5F5
+    BorderColor #BDBDBD
+}
+
+title Workflow opérationnel quotidien — Plateforme Anti-Gaspi Bruxelles
+
+|#FFF3E0| Magasin (avant 17h)
+|#E3F2FD| Client (8h → 17h)
+|#E8F5E9| Système / API
+|#F3E5F5| Préparateur (17h → 6h)
+|#BBDEFB| Livreur (6h → 11h)
+
+|Magasin (avant 17h)|
+start
+
+:Employé se connecte
+sur la tablette (back-office Angular);
+
+:Consulte le catalogue
+produits pré-rempli;
+
+:Coche les produits disponibles
+Sélectionne la gamme (bas/milieu/haut)
+Saisit les quantités;
+
+:Valide et publie
+l'offre du jour;
+
+|Système / API|
+:Enregistre l'inventaire
+dans SQL Server
+(StoreInventory.IsPublished = true);
+
+:Envoie notifications push
+aux clients de la zone
+via Firebase;
+
+|Client (8h → 17h)|
+:Reçoit notification
+"Nouveaux produits dispo!";
+
+:Ouvre l'app Flutter
+Parcourt le catalogue;
+
+:Sélectionne les produits
+Ajoute au panier;
+
+:Valide la commande
+Saisit/confirme l'adresse;
+
+:Paie via Stripe
+(CB ou Bancontact);
+
+|Système / API|
+:Enregistre la commande
+(Order.Status = Paid)
+Réserve les stocks
+Enregistre le paiement;
+
+if (Heure < 17h ?) then (oui)
+    :Commande acceptée
+    pour livraison demain matin;
+else (non)
+    :Commande reportée
+    au surlendemain;
+endif
+
+note right
+    **DEADLINE COMMANDES : 17h**
+    Passé 17h, la commande
+    sera traitée le lendemain
+end note
+
+:Envoie confirmation
+au client par push + email;
+
+|Magasin (avant 17h)|
+
+' ═══════════ PHASE COLLECTE ═══════════
+
+|Système / API|
+:17h00 — Génère la liste
+de collecte par magasin
+(agrège toutes les commandes);
+
+|Préparateur (17h → 6h)|
+:17h00 — Reçoit la liste
+de collecte (app back-office);
+
+:Se rend dans chaque
+magasin partenaire de la zone;
+
+partition "Collecte en magasin" {
+    :Récupère les produits
+    cochés et commandés;
+
+    :Vérifie la conformité
+    (DLC, état, quantité);
+
+    if (Produit conforme ?) then (oui)
+        :Enregistre la collecte
+        (scan ou validation manuelle);
+    else (non)
+        :Signale le produit
+        non conforme
+        Ajuste la commande;
+
+        |Système / API|
+        :Notifie le client
+        "Un produit a été remplacé/retiré";
+
+        |Préparateur (17h → 6h)|
+    endif
+}
+
+:Retour à l'entrepôt
+avec tous les produits;
+
+' ═══════════ PHASE PRÉPARATION ═══════════
+
+partition "Préparation (nuit)" {
+    :Stocke les produits frais
+    en chambre froide;
+
+    :Trie les produits
+    par commande;
+
+    :Emballe chaque commande
+    dans un sac isotherme
+    + étiquette (n° commande, adresse);
+
+    :Enregistre la température
+    de stockage (traçabilité AFSCA);
+
+    :Marque chaque commande
+    comme "Prête à livrer"
+    (Order.Status = ReadyForCollection);
+}
+
+|Système / API|
+:Assigne chaque commande
+à une zone en fonction de
+la géolocalisation du client;
+
+:Calcule l'itinéraire de livraison
+par zone : entrepôt → commande
+la plus proche → la plus éloignée
+(ordre de proximité croissante);
+
+:Assigne les commandes
+aux livreurs par zone
+(chaque livreur reçoit toutes
+les commandes de sa zone);
+
+:Envoie notifications push
+aux livreurs assignés;
+
+' ═══════════ PHASE LIVRAISON ═══════════
+
+|Livreur (6h → 11h)|
+:06h00 — Reçoit la liste
+des livraisons du jour;
+
+:Se rend à l'entrepôt
+Récupère les colis
+de sa zone;
+
+:Confirme la prise en charge
+dans l'app (scan/validation);
+
+|Système / API|
+:Démarre le suivi GPS
+temps réel (WebSocket);
+
+:Notifie chaque client
+"Votre livreur est en route !";
+
+|Livreur (6h → 11h)|
+
+partition "Tournée de livraison" {
+    while (Colis restants ?) is (oui)
+        :Navigue vers le client
+        suivant (GPS intégré);
+
+        :Livre le colis au client;
+
+        if (Client présent ?) then (oui)
+            :Remet le colis en main propre;
+
+            :Confirme la livraison
+            dans l'app;
+
+            |Système / API|
+            :Met à jour le statut
+            Order.Status = Delivered
+            Delivery.Status = Delivered;
+
+            :Enregistre l'heure
+            et la preuve (traçabilité);
+
+            :Notifie le client
+            "Commande livrée ! 🥕
+            Bon appétit !";
+
+        else (absent)
+            :Appelle le client
+            par téléphone;
+
+            :Attend 5 minutes;
+
+            if (Client revenu ?) then (oui)
+                :Remet le colis en main propre;
+
+                :Confirme la livraison
+                dans l'app;
+
+                |Système / API|
+                :Met à jour le statut
+                Order.Status = Delivered
+                Delivery.Status = Delivered;
+
+                :Enregistre l'heure
+                et la preuve (traçabilité);
+
+                :Notifie le client
+                "Commande livrée ! 🥕
+                Bon appétit !";
+
+            else (non après 5 min)
+                :Marque la livraison
+                comme échouée dans l'app;
+
+                |Système / API|
+                :Met à jour le statut
+                Delivery.Status = Failed
+                Order.Status = Cancelled;
+
+                note right
+                    **POLITIQUE ABSENCE CLIENT**
+                    Après appel téléphonique
+                    + 5 minutes d'attente,
+                    la plateforme n'est plus
+                    responsable de la commande.
+                end note
+
+                :Notifie le client
+                "Livraison échouée :
+                absence après 5 min d'attente.
+                Nous ne sommes plus
+                responsables de la commande.";
+            endif
+        endif
+
+        |Livreur (6h → 11h)|
+    endwhile (non)
+}
+
+:Tournée terminée
+Rentre ou enchaîne
+une 2e tournée;
+
+|Système / API|
+
+' ═══════════ POST-LIVRAISON ═══════════
+
+:Génère le récapitulatif
+de la journée :
+- Commandes livrées
+- Commandes échouées
+- Produits invendus
+- KPIs (CA, marge, etc.);
+
+|Client (8h → 17h)|
+:Reçoit demande d'évaluation
+(1-5 étoiles + commentaire);
+
+:Évalue la livraison;
+
+|Système / API|
+:Met à jour la note
+du livreur;
+
+if (Produits invendus ?) then (oui)
+    :Organise le don aux
+    associations partenaires
+    (volet social / AFSCA);
+else (non)
+    :Zéro gaspillage !;
+endif
+
+:Clôture de la journée
+opérationnelle;
+
+stop
+
+note right
+    **HORAIRES CLÉS**
+    08h-17h : Clients commandent
+    Avant 17h : Magasins cochent
+    17h-22h : Collecte en magasin
+    22h-05h : Tri & emballage
+    06h-11h : Livraisons
+    11h-12h : Bilan & dons
+end note
+
+@enduml
+
+
+@startuml ACT_02_GestionAbonnement
+' ============================================================
+' DIAGRAMME D'ACTIVITÉ — CYCLE ABONNEMENT
+' ============================================================
+
+skinparam backgroundColor #FAFAFA
+skinparam activity {
+    BackgroundColor #F3E5F5
+    BorderColor #7B1FA2
+    ArrowColor #9C27B0
+}
+
+title Cycle de vie d'un abonnement récurrent
+
+start
+
+:Client choisit un plan
+(Mensuel / Trimestriel / Semestriel / Annuel);
+
+:Sélectionne ses catégories
+préférées (Fruits, Crèmerie, etc.);
+
+:Choisit le jour de livraison
+préféré;
+
+:Paiement initial via Stripe Billing;
+
+if (Paiement réussi ?) then (oui)
+    :Abonnement activé
+    Status = Active;
+else (non)
+    :Abonnement échoué
+    Redemander le paiement;
+    stop
+endif
+
+' ═══════ CYCLE RÉCURRENT ═══════
+
+repeat
+
+    :Veille du jour de livraison :
+    Stripe prélève automatiquement;
+
+    if (Paiement réussi ?) then (oui)
+        :Système génère une commande
+        automatique basée sur :
+        - Catégories préférées
+        - Stock disponible dans la zone
+        - Budget ~15€ (valeur ~30€);
+
+        :Intègre la commande
+        dans le flux de préparation
+        normal du lendemain;
+
+        :Client reçoit notification
+        "Votre panier est prêt !
+        Livraison demain";
+
+        :Livraison le jour préféré
+        (même flux que commande normale);
+
+        :Client peut noter
+        et ajuster ses préférences;
+
+    else (non — carte expirée/refusée)
+        :Subscription.Status = PastDue;
+
+        :Notification au client
+        "Paiement échoué,
+        mettez à jour votre carte";
+
+        :Stripe retry automatique
+        (3 tentatives sur 7 jours);
+
+        if (Retry réussi ?) then (oui)
+            :Reprend le cycle normal;
+        else (non)
+            :Abonnement suspendu
+            Status = Paused;
+
+            :Notification admin
+            "Abonnement en souffrance";
+        endif
+    endif
+
+repeat while (Abonnement actif ?) is (oui)
+
+:Client annule
+ou admin suspend;
+
+:Subscription.Status = Cancelled
+Stripe annule les prélèvements;
+
+stop
+
+@enduml
+
+
+@startuml ACT_03_ColisSurprise
+' ============================================================
+' DIAGRAMME D'ACTIVITÉ — FORFAIT COLIS SURPRISE
+' ============================================================
+
+skinparam backgroundColor #FAFAFA
+skinparam activity {
+    BackgroundColor #E0F7FA
+    BorderColor #00838F
+    ArrowColor #006064
+}
+
+title Cycle de vie d'un forfait Colis Surprise
+
+start
+
+:Client consulte les forfaits
+Colis Surprise disponibles;
+
+note right
+    **FORFAITS COLIS SURPRISE**
+    Découverte : 30€/mois → 1 livraison
+    Classique : 50€/mois → 3 livraisons
+    Premium : 80€/mois → 5 livraisons
+    Le contenu est une surprise composée
+    par le système selon le stock disponible.
+end note
+
+:Client choisit un forfait
+(ex: Classique — 50€/mois, 3 livraisons);
+
+:Saisit/confirme son adresse
+de livraison;
+
+:Paiement mensuel via Stripe Billing;
+
+if (Paiement réussi ?) then (oui)
+    :SurpriseBoxSubscription.Status = Active
+    DeliveriesUsedThisMonth = 0;
+else (non)
+    :Souscription échouée
+    Redemander le paiement;
+    stop
+endif
+
+' ═══════ CYCLE MENSUEL ═══════
+
+repeat
+
+    :Début de période mensuelle :
+    Stripe prélève automatiquement;
+
+    if (Paiement réussi ?) then (oui)
+        :Réinitialise le compteur
+        DeliveriesUsedThisMonth = 0;
+
+        while (DeliveriesUsedThisMonth < DeliveriesPerMonth ?) is (oui)
+
+            :Système compose un colis surprise :
+            - Sélectionne les produits disponibles
+            dans la zone du client
+            - Variété de catégories
+            - Valeur supérieure au prix payé;
+
+            :Génère une commande automatique
+            (Order.IsSubscriptionOrder = true
+            Order.IsSurpriseBox = true);
+
+            :Intègre dans le flux
+            de préparation normal;
+
+            :Notifie le client
+            "Un colis surprise arrive bientôt !";
+
+            :Livraison selon le flux normal
+            (même processus que commande standard);
+
+            :DeliveriesUsedThisMonth++;
+
+            :Client reçoit le colis
+            et découvre le contenu;
+
+            :Client peut noter
+            le colis surprise
+            (permet d'affiner les prochains);
+
+        endwhile (non — toutes les livraisons du mois effectuées)
+
+    else (non — carte expirée/refusée)
+        :SurpriseBoxSubscription.Status = PastDue;
+
+        :Notification au client
+        "Paiement échoué,
+        mettez à jour votre carte";
+
+        :Stripe retry automatique
+        (3 tentatives sur 7 jours);
+
+        if (Retry réussi ?) then (oui)
+            :Reprend le cycle normal;
+        else (non)
+            :Forfait suspendu
+            Status = Paused;
+
+            :Notification admin
+            "Forfait surprise en souffrance";
+        endif
+    endif
+
+repeat while (Forfait actif ?) is (oui)
+
+:Client annule
+ou admin suspend;
+
+:SurpriseBoxSubscription.Status = Cancelled
+Stripe annule les prélèvements;
+
+stop
+
+@enduml
+
+
+@startuml ACT_04_FournisseurB2B
+' ============================================================
+' DIAGRAMME D'ACTIVITÉ — RACHAT FOURNISSEUR B2B
+' Usines & professionnels agroalimentaire
+' ============================================================
+
+skinparam backgroundColor #FAFAFA
+skinparam activity {
+    BackgroundColor #FFEBEE
+    BorderColor #C62828
+    ArrowColor #B71C1C
+}
+
+title Processus de rachat — Fournisseurs B2B (Usines & Professionnels)
+
+|#FFEBEE| Fournisseur (Usine/Pro)
+|#E8F5E9| Système / API
+|#F3E5F5| Admin
+
+|Fournisseur (Usine/Pro)|
+start
+
+:Accède au portail fournisseur
+sur la plateforme;
+
+if (Déjà inscrit ?) then (oui)
+    :Se connecte avec ses
+    identifiants entreprise;
+else (non)
+    :Remplit le formulaire d'inscription :
+    - Nom de l'entreprise
+    - Numéro de TVA
+    - Type (Usine / Industrie agro / Grossiste)
+    - Coordonnées (email, téléphone)
+    - Adresse;
+
+    |Système / API|
+    :Enregistre le fournisseur
+    (Supplier.IsApproved = false);
+
+    :Notifie l'admin
+    "Nouveau fournisseur en attente
+    de validation";
+
+    |Admin|
+    :Vérifie les informations
+    du fournisseur
+    (numéro TVA, légitimité);
+
+    if (Fournisseur légitime ?) then (oui)
+        :Approuve le fournisseur
+        Supplier.IsApproved = true;
+
+        |Système / API|
+        :Notifie le fournisseur
+        "Votre compte est activé !";
+    else (non)
+        :Rejette l'inscription
+        avec motif;
+
+        |Système / API|
+        :Notifie le fournisseur
+        "Inscription refusée : {motif}";
+        stop
+    endif
+
+    |Fournisseur (Usine/Pro)|
+endif
+
+' ═══════ SOUMISSION D'UNE OFFRE DE RACHAT ═══════
+
+:Soumet une offre de rachat :
+- Description des produits
+- Catégorie (Fruits, Crèmerie, etc.)
+- Quantité disponible
+- Prix proposé par unité
+- Date limite de consommation;
+
+note right
+    **RACHAT GRANDES QUANTITÉS**
+    Les usines et professionnels de
+    l'agroalimentaire peuvent proposer
+    des lots importants de produits
+    (surplus de production, fin de série,
+    DLC courte, etc.)
+end note
+
+|Système / API|
+:Enregistre la demande
+BulkPurchaseRequest.Status = Pending;
+
+:Notifie l'admin
+"Nouvelle offre de rachat à examiner";
+
+|Admin|
+:Examine l'offre de rachat :
+- Qualité / conformité AFSCA
+- Prix proposé vs prix marché
+- Capacité de stockage
+- Demande dans les zones;
+
+if (Offre intéressante ?) then (oui)
+    :Passe en revue détaillée
+    RequestStatus = UnderReview;
+
+    :Négocie les conditions
+    avec le fournisseur si nécessaire;
+
+    if (Accord conclu ?) then (oui)
+        :Accepte l'offre
+        RequestStatus = Accepted;
+
+        |Système / API|
+        :Crée les entrées de stock
+        correspondantes
+        (ProductTemplate + StoreInventory);
+
+        :Notifie le fournisseur
+        "Offre acceptée !
+        Coordonnons la livraison.";
+
+        :Planifie la collecte
+        des produits auprès
+        du fournisseur;
+
+        note right
+            Les produits rachetés en gros
+            intègrent le catalogue normal
+            et sont distribués aux clients
+            via le flux standard
+            (commandes + colis surprise).
+        end note
+
+    else (non)
+        :Rejette après négociation
+        RequestStatus = Rejected;
+
+        |Système / API|
+        :Notifie le fournisseur
+        "Offre déclinée : {motif}";
+    endif
+
+else (non)
+    :Rejette l'offre
+    RequestStatus = Rejected;
+
+    |Système / API|
+    :Notifie le fournisseur
+    "Offre déclinée : {motif}";
+endif
+
+|Fournisseur (Usine/Pro)|
+:Consulte le statut
+de ses demandes;
+
+stop
+
+@enduml

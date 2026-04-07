@@ -1,0 +1,447 @@
+@startuml DC_AntiGaspi_Classes
+' ============================================================
+' DIAGRAMME DE CLASSES — MODÈLE DE DONNÉES
+' Plateforme Anti-Gaspi — SQL Server
+' Backend: ASP.NET (Entity Framework Core)
+' ============================================================
+
+skinparam backgroundColor #FAFAFA
+skinparam class {
+    BackgroundColor #E8F5E9
+    BorderColor #2E7D32
+    HeaderBackgroundColor #1B5E20
+    HeaderFontColor #FFFFFF
+    FontColor #212121
+    ArrowColor #1B5E20
+    StereotypeFontColor #757575
+}
+
+skinparam package {
+    BackgroundColor #F5F5F5
+    BorderColor #BDBDBD
+}
+
+' ══════════════════════════════════════════
+' IDENTITÉ & AUTH
+' ══════════════════════════════════════════
+package "Identité" #E3F2FD {
+
+    class User {
+        + Id : Guid <<PK>>
+        + Email : string
+        + PasswordHash : string
+        + FirstName : string
+        + LastName : string
+        + Phone : string
+        + Role : UserRole <<enum>>
+        + IsActive : bool
+        + CreatedAt : DateTime
+        + UpdatedAt : DateTime
+        --
+        <<enum>> UserRole
+        Client | StoreManager
+        Delivery | Admin
+    }
+
+    class Address {
+        + Id : Guid <<PK>>
+        + UserId : Guid <<FK>>
+        + Street : string
+        + Number : string
+        + PostalCode : string
+        + City : string
+        + Commune : string
+        + Latitude : decimal
+        + Longitude : decimal
+        + IsDefault : bool
+        + Label : string
+    }
+}
+
+' ══════════════════════════════════════════
+' MAGASINS & CATALOGUE
+' ══════════════════════════════════════════
+package "Magasins & Catalogue" #FFF3E0 {
+
+    class Store {
+        + Id : Guid <<PK>>
+        + Name : string
+        + Brand : string
+        + Address : string
+        + PostalCode : string
+        + City : string
+        + Commune : string
+        + Latitude : decimal
+        + Longitude : decimal
+        + Phone : string
+        + ContactEmail : string
+        + ZoneId : Guid <<FK>>
+        + IsActive : bool
+        + ContractStartDate : DateTime
+        + TabletDeviceId : string
+        + CreatedAt : DateTime
+    }
+
+    class Zone {
+        + Id : Guid <<PK>>
+        + Name : string
+        + Communes : string[]
+        + MaxDeliveryMinutes : int
+        + IsActive : bool
+    }
+
+    class ProductCategory {
+        + Id : Guid <<PK>>
+        + Name : string
+        + Icon : string
+        + SortOrder : int
+        + IsActive : bool
+    }
+
+    class ProductTemplate {
+        + Id : Guid <<PK>>
+        + CategoryId : Guid <<FK>>
+        + Name : string
+        + Description : string
+        + ImageUrl : string
+        + Unit : string
+        + PriceLowRange : decimal
+        + PriceMidRange : decimal
+        + PriceHighRange : decimal
+        + DiscountPercent : int
+        + IsActive : bool
+        --
+        Prix prédéfinis par gamme
+        Client paie -50% du prix
+        affiché par gamme
+    }
+
+    class StoreInventory {
+        + Id : Guid <<PK>>
+        + StoreId : Guid <<FK>>
+        + ProductTemplateId : Guid <<FK>>
+        + SelectedRange : PriceRange <<enum>>
+        + Quantity : int
+        + AvailableQuantity : int
+        + ExpirationDate : DateTime
+        + CheckedAt : DateTime
+        + CheckedByUserId : Guid <<FK>>
+        + IsPublished : bool
+        --
+        <<enum>> PriceRange
+        Low | Mid | High
+        --
+        Le magasin coche et publie.
+        Prix client = prix gamme x 50%
+    }
+}
+
+' ══════════════════════════════════════════
+' COMMANDES & PAIEMENTS
+' ══════════════════════════════════════════
+package "Commandes" #E8F5E9 {
+
+    class Order {
+        + Id : Guid <<PK>>
+        + OrderNumber : string <<unique>>
+        + ClientId : Guid <<FK>>
+        + DeliveryAddressId : Guid <<FK>>
+        + Status : OrderStatus <<enum>>
+        + SubTotal : decimal
+        + DeliveryFee : decimal
+        + TotalAmount : decimal
+        + TVA : decimal
+        + StripePaymentIntentId : string
+        + StripeChargeId : string
+        + IsSubscriptionOrder : bool
+        + Notes : string
+        + CreatedAt : DateTime
+        + PaidAt : DateTime?
+        + PreparedAt : DateTime?
+        + CollectedAt : DateTime?
+        + DeliveredAt : DateTime?
+        + CancelledAt : DateTime?
+        --
+        <<enum>> OrderStatus
+        Pending | Paid | Preparing
+        ReadyForCollection | Collected
+        InDelivery | Delivered
+        Cancelled | Refunded
+    }
+
+    class OrderItem {
+        + Id : Guid <<PK>>
+        + OrderId : Guid <<FK>>
+        + StoreInventoryId : Guid <<FK>>
+        + ProductName : string
+        + PriceRange : PriceRange
+        + UnitPrice : decimal
+        + Quantity : int
+        + LineTotal : decimal
+        + StoreId : Guid <<FK>>
+    }
+
+    class Payment {
+        + Id : Guid <<PK>>
+        + OrderId : Guid <<FK>>
+        + StripePaymentIntentId : string
+        + StripeChargeId : string
+        + Amount : decimal
+        + Currency : string
+        + Status : PaymentStatus <<enum>>
+        + PaymentMethod : string
+        + BancontactUsed : bool
+        + CreatedAt : DateTime
+        + ConfirmedAt : DateTime?
+        + RefundedAt : DateTime?
+        + RefundAmount : decimal?
+        --
+        <<enum>> PaymentStatus
+        Pending | Succeeded
+        Failed | Refunded
+        PartialRefund
+    }
+}
+
+' ══════════════════════════════════════════
+' LIVRAISONS
+' ══════════════════════════════════════════
+package "Livraisons" #E3F2FD {
+
+    class Delivery {
+        + Id : Guid <<PK>>
+        + OrderId : Guid <<FK>>
+        + DeliveryPersonId : Guid <<FK>>
+        + ZoneId : Guid <<FK>>
+        + Status : DeliveryStatus <<enum>>
+        + EstimatedPickupTime : DateTime
+        + ActualPickupTime : DateTime?
+        + EstimatedDeliveryTime : DateTime
+        + ActualDeliveryTime : DateTime?
+        + CurrentLatitude : decimal?
+        + CurrentLongitude : decimal?
+        + ProofPhotoUrl : string?
+        + ClientSignature : string?
+        + ClientRating : int?
+        + ClientComment : string?
+        + CreatedAt : DateTime
+        --
+        <<enum>> DeliveryStatus
+        Assigned | PickingUp
+        InTransit | Delivered
+        Failed | Returned
+    }
+
+    class DeliveryPerson {
+        + Id : Guid <<PK>>
+        + UserId : Guid <<FK>>
+        + ZoneId : Guid <<FK>>
+        + VehicleType : string
+        + IsAvailable : bool
+        + CurrentLatitude : decimal?
+        + CurrentLongitude : decimal?
+        + TotalDeliveries : int
+        + AverageRating : decimal
+        + BankAccountIBAN : string
+        + IsVerified : bool
+    }
+}
+
+' ══════════════════════════════════════════
+' ABONNEMENTS
+' ══════════════════════════════════════════
+package "Abonnements" #F3E5F5 {
+
+    class Subscription {
+        + Id : Guid <<PK>>
+        + ClientId : Guid <<FK>>
+        + PlanType : SubscriptionPlan <<enum>>
+        + StripeSubscriptionId : string
+        + StripeCustomerId : string
+        + Status : SubscriptionStatus <<enum>>
+        + MonthlyPrice : decimal
+        + StartDate : DateTime
+        + NextBillingDate : DateTime
+        + CancelledAt : DateTime?
+        + DeliveryAddressId : Guid <<FK>>
+        + PreferredDeliveryDay : DayOfWeek
+        + PreferredCategories : string
+        --
+        <<enum>> SubscriptionPlan
+        Monthly | Quarterly
+        SemiAnnual | Annual
+        --
+        <<enum>> SubscriptionStatus
+        Active | Paused
+        Cancelled | PastDue
+    }
+}
+
+' ══════════════════════════════════════════
+' COLIS SURPRISE
+' ══════════════════════════════════════════
+package "Colis Surprise" #E0F7FA {
+
+    class SurpriseBoxPlan {
+        + Id : Guid <<PK>>
+        + Name : string
+        + Description : string
+        + MonthlyPrice : decimal
+        + DeliveriesPerMonth : int
+        + EstimatedBoxValue : decimal
+        + IsActive : bool
+        --
+        Ex: "Découverte" = 30€/mois (1 livraison)
+        "Classique" = 50€/mois (3 livraisons)
+        "Premium" = 80€/mois (5 livraisons)
+    }
+
+    class SurpriseBoxSubscription {
+        + Id : Guid <<PK>>
+        + ClientId : Guid <<FK>>
+        + SurpriseBoxPlanId : Guid <<FK>>
+        + StripeSubscriptionId : string
+        + StripeCustomerId : string
+        + Status : SubscriptionStatus <<enum>>
+        + DeliveryAddressId : Guid <<FK>>
+        + DeliveriesUsedThisMonth : int
+        + CurrentPeriodStart : DateTime
+        + CurrentPeriodEnd : DateTime
+        + StartDate : DateTime
+        + NextBillingDate : DateTime
+        + CancelledAt : DateTime?
+        --
+        <<enum>> SubscriptionStatus
+        Active | Paused
+        Cancelled | PastDue
+    }
+}
+
+' ══════════════════════════════════════════
+' FOURNISSEURS B2B (Usines & Professionnels)
+' ══════════════════════════════════════════
+package "Fournisseurs B2B" #FFEBEE {
+
+    class Supplier {
+        + Id : Guid <<PK>>
+        + CompanyName : string
+        + ContactName : string
+        + Email : string
+        + Phone : string
+        + SupplierType : SupplierType <<enum>>
+        + VATNumber : string
+        + Address : string
+        + PostalCode : string
+        + City : string
+        + Description : string
+        + IsApproved : bool
+        + CreatedAt : DateTime
+        + ApprovedAt : DateTime?
+        --
+        <<enum>> SupplierType
+        Factory | FoodIndustry
+        Wholesaler | Producer
+    }
+
+    class BulkPurchaseRequest {
+        + Id : Guid <<PK>>
+        + SupplierId : Guid <<FK>>
+        + ProductDescription : string
+        + CategoryId : Guid? <<FK>>
+        + Quantity : int
+        + Unit : string
+        + ProposedPricePerUnit : decimal?
+        + ExpirationDate : DateTime
+        + Status : RequestStatus <<enum>>
+        + AdminNotes : string?
+        + CreatedAt : DateTime
+        + ReviewedAt : DateTime?
+        + ReviewedByUserId : Guid? <<FK>>
+        --
+        <<enum>> RequestStatus
+        Pending | UnderReview
+        Accepted | Rejected | Expired
+    }
+}
+
+' ══════════════════════════════════════════
+' NOTIFICATIONS & TRAÇABILITÉ
+' ══════════════════════════════════════════
+package "Notifications & Traçabilité" #FFF9C4 {
+
+    class Notification {
+        + Id : Guid <<PK>>
+        + UserId : Guid <<FK>>
+        + Title : string
+        + Body : string
+        + Type : NotificationType <<enum>>
+        + IsRead : bool
+        + Data : string <<JSON>>
+        + SentAt : DateTime
+        --
+        <<enum>> NotificationType
+        ProductAvailable | OrderUpdate
+        DeliveryUpdate | Promotion
+        SubscriptionReminder | SurpriseBox
+        BulkPurchaseUpdate
+    }
+
+    class TraceabilityLog {
+        + Id : Guid <<PK>>
+        + OrderItemId : Guid <<FK>>
+        + StoreId : Guid <<FK>>
+        + ProductName : string
+        + BatchNumber : string?
+        + ExpirationDate : DateTime
+        + CollectedAt : DateTime
+        + CollectedTemperature : decimal?
+        + DeliveredAt : DateTime
+        + DeliveredTemperature : decimal?
+        + IsCompliant : bool
+        --
+        Conformité AFSCA
+        Traçabilité magasin → client
+    }
+}
+
+' ══════════════════════════════════════════
+' RELATIONS
+' ══════════════════════════════════════════
+
+User "1" --> "0..*" Address : possède >
+User "1" --> "0..*" Order : passe >
+User "1" --> "0..1" DeliveryPerson : est >
+User "1" --> "0..1" Subscription : souscrit >
+User "1" --> "0..*" Notification : reçoit >
+
+Store "1" --> "0..*" StoreInventory : publie >
+Store "1" --> "1" Zone : appartient >
+
+ProductCategory "1" --> "0..*" ProductTemplate : contient >
+ProductTemplate "1" --> "0..*" StoreInventory : instancié >
+
+Order "1" --> "1..*" OrderItem : contient >
+Order "1" --> "1" Payment : payé par >
+Order "1" --> "0..1" Delivery : livré par >
+Order "1" --> "1" Address : vers >
+
+OrderItem "0..*" --> "1" StoreInventory : réfère >
+OrderItem "0..*" --> "1" Store : provient >
+
+Delivery "0..*" --> "1" DeliveryPerson : assigné >
+Delivery "0..*" --> "1" Zone : dans >
+
+TraceabilityLog "0..*" --> "1" OrderItem : trace >
+TraceabilityLog "0..*" --> "1" Store : origine >
+
+Subscription "0..*" --> "1" Address : livré à >
+
+User "1" --> "0..1" SurpriseBoxSubscription : souscrit >
+SurpriseBoxSubscription "0..*" --> "1" SurpriseBoxPlan : basé sur >
+SurpriseBoxSubscription "0..*" --> "1" Address : livré à >
+SurpriseBoxSubscription "1" --> "0..*" Order : génère >
+
+Supplier "1" --> "0..*" BulkPurchaseRequest : propose >
+BulkPurchaseRequest "0..*" --> "0..1" ProductCategory : concerne >
+
+@enduml

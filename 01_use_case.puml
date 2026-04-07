@@ -1,0 +1,157 @@
+@startuml UC_AntiGaspi_UseCase
+' ============================================================
+' DIAGRAMME DE CAS D'UTILISATION
+' Plateforme Anti-Gaspi — Bruxelles
+' Stack: Angular 21 + ASP.NET + Flutter + SQL Server + Stripe
+' ============================================================
+
+left to right direction
+skinparam packageStyle rectangle
+skinparam actorStyle awesome
+skinparam backgroundColor #FAFAFA
+skinparam handwritten false
+
+skinparam usecase {
+    BackgroundColor #E8F5E9
+    BorderColor #2E7D32
+    FontColor #212121
+    ArrowColor #1B5E20
+    StereotypeFontColor #757575
+}
+
+actor "Client\n(App Flutter)" as Client #4CAF50
+actor "Magasin\n(Back-office Angular)" as Magasin #FF9800
+actor "Livreur\n(PWA Angular)" as Livreur #2196F3
+actor "Admin\n(Dashboard Angular)" as Admin #9C27B0
+actor "Fournisseur B2B\n(Usine/Pro Agro)" as Fournisseur #F44336
+actor "Stripe" as Stripe #635BFF
+actor "Firebase\nCloud Messaging" as FCM #FFCA28
+
+rectangle "Plateforme Anti-Gaspi" {
+
+    ' ── Client ──
+    package "Espace Client" {
+        usecase "S'inscrire / Se connecter" as UC_Auth
+        usecase "Parcourir le catalogue\npar catégorie/magasin" as UC_Browse
+        usecase "Rechercher un produit" as UC_Search
+        usecase "Ajouter au panier" as UC_Cart
+        usecase "Passer commande" as UC_Order
+        usecase "Payer (CB/Bancontact)" as UC_Pay
+        usecase "Suivre la livraison\nen temps réel" as UC_Track
+        usecase "Gérer son abonnement\n(panier récurrent)" as UC_Sub
+        usecase "Souscrire à un forfait\nColis Surprise" as UC_Surprise
+        usecase "Consulter ses\ncolis surprise reçus" as UC_SurpriseHist
+        usecase "Consulter l'historique\ndes commandes" as UC_History
+        usecase "Recevoir des notifications\nproduits disponibles" as UC_Notif
+        usecase "Évaluer la livraison" as UC_Rate
+        usecase "Gérer son profil\net adresses" as UC_Profile
+    }
+
+    ' ── Magasin ──
+    package "Espace Magasin" {
+        usecase "Se connecter\n(tablette en magasin)" as UC_MagAuth
+        usecase "Cocher les produits\ndisponibles (stock)" as UC_Check
+        usecase "Saisir les quantités\net gammes" as UC_Qty
+        usecase "Valider la mise\nen ligne" as UC_Publish
+        usecase "Consulter l'historique\ndes collectes" as UC_MagHist
+        usecase "Voir le tableau de bord\n(volumes, revenus)" as UC_MagDash
+    }
+
+    ' ── Livreur ──
+    package "Espace Livreur" {
+        usecase "Consulter les livraisons\nassignées" as UC_LivList
+        usecase "Naviguer vers\nle point de collecte" as UC_LivNav
+        usecase "Scanner / confirmer\nla collecte" as UC_LivScan
+        usecase "Naviguer vers\nle client" as UC_LivDeliv
+        usecase "Confirmer la livraison\n(photo/signature)" as UC_LivConf
+        usecase "Consulter ses\nstatistiques" as UC_LivStats
+    }
+
+    ' ── Admin ──
+    package "Administration" {
+        usecase "Gérer les magasins\npartenaires" as UC_AdmMag
+        usecase "Gérer le catalogue\nproduits & prix" as UC_AdmCat
+        usecase "Assigner les livreurs\naux zones" as UC_AdmZone
+        usecase "Suivre les commandes\nen temps réel" as UC_AdmOrders
+        usecase "Gérer les utilisateurs\n(clients/livreurs)" as UC_AdmUsers
+        usecase "Consulter les KPIs\net métriques" as UC_AdmKPI
+        usecase "Gérer les abonnements\net remboursements" as UC_AdmSub
+        usecase "Configurer les\nnotifications push" as UC_AdmNotif
+        usecase "Gérer la conformité\nAFSCA (traçabilité)" as UC_AdmAFSCA
+        usecase "Gérer les forfaits\nColis Surprise" as UC_AdmSurprise
+        usecase "Gérer les fournisseurs\nB2B et demandes de rachat" as UC_AdmSupplier
+    }
+
+    ' ── Fournisseur B2B ──
+    package "Espace Fournisseur B2B" {
+        usecase "S'inscrire comme\nfournisseur" as UC_FourReg
+        usecase "Soumettre une offre\nde rachat (grandes quantités)" as UC_FourOffer
+        usecase "Consulter le statut\nde ses demandes" as UC_FourStatus
+        usecase "Mettre à jour son\nprofil entreprise" as UC_FourProfile
+    }
+}
+
+' ── Relations Client ──
+Client --> UC_Auth
+Client --> UC_Browse
+Client --> UC_Search
+Client --> UC_Cart
+Client --> UC_Order
+Client --> UC_Track
+Client --> UC_Sub
+Client --> UC_History
+Client --> UC_Notif
+Client --> UC_Rate
+Client --> UC_Profile
+Client --> UC_Surprise
+Client --> UC_SurpriseHist
+
+' ── Relations Magasin ──
+Magasin --> UC_MagAuth
+Magasin --> UC_Check
+Magasin --> UC_Qty
+Magasin --> UC_Publish
+Magasin --> UC_MagHist
+Magasin --> UC_MagDash
+
+' ── Relations Livreur ──
+Livreur --> UC_LivList
+Livreur --> UC_LivNav
+Livreur --> UC_LivScan
+Livreur --> UC_LivDeliv
+Livreur --> UC_LivConf
+Livreur --> UC_LivStats
+
+' ── Relations Admin ──
+Admin --> UC_AdmMag
+Admin --> UC_AdmCat
+Admin --> UC_AdmZone
+Admin --> UC_AdmOrders
+Admin --> UC_AdmUsers
+Admin --> UC_AdmKPI
+Admin --> UC_AdmSub
+Admin --> UC_AdmNotif
+Admin --> UC_AdmAFSCA
+Admin --> UC_AdmSurprise
+Admin --> UC_AdmSupplier
+
+' ── Relations Fournisseur B2B ──
+Fournisseur --> UC_FourReg
+Fournisseur --> UC_FourOffer
+Fournisseur --> UC_FourStatus
+Fournisseur --> UC_FourProfile
+
+' ── Relations systèmes externes ──
+UC_Pay --> Stripe : <<include>>
+UC_Order ..> UC_Pay : <<include>>
+UC_Sub ..> UC_Pay : <<include>>
+UC_Surprise ..> UC_Pay : <<include>>
+UC_Notif --> FCM : <<include>>
+UC_AdmNotif --> FCM : <<include>>
+
+' ── Extensions ──
+UC_Cart ..> UC_Order : <<extend>>
+UC_Order ..> UC_Track : <<extend>>
+UC_LivConf ..> UC_Rate : <<extend>>
+
+@enduml
