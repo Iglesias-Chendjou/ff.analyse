@@ -23,7 +23,7 @@ actor "Client\n(App Flutter)" as Client #4CAF50
 actor "Magasin\n(Back-office Angular)" as Magasin #FF9800
 actor "Livreur\n(PWA Angular)" as Livreur #2196F3
 actor "Admin\n(Dashboard Angular)" as Admin #9C27B0
-actor "Fournisseur B2B\n(Usine/Pro Agro)" as Fournisseur #F44336
+actor "Producteur\n(Agriculteur/Agro)" as Producteur #F44336
 actor "Stripe" as Stripe #635BFF
 actor "Firebase\nCloud Messaging" as FCM #FFCA28
 
@@ -51,6 +51,10 @@ rectangle "Plateforme Anti-Gaspi" {
     package "Espace Magasin" {
         usecase "Se connecter\n(tablette en magasin)" as UC_MagAuth
         usecase "Cocher les produits\ndisponibles (stock)" as UC_Check
+        usecase "Qualifier la raison\n(Invendable / DLC J+1)" as UC_Reason
+        usecase "Choisir le sous-type\nd'invendable (emballage,\nalvéole, surstock, 666)" as UC_SubReason
+        usecase "Saisir une note libre\nsur le défaut" as UC_Notes
+        usecase "Surcharger la décote\n(DiscountPercentOverride)" as UC_DiscountOverride
         usecase "Saisir les quantités\net gammes" as UC_Qty
         usecase "Valider la mise\nen ligne" as UC_Publish
         usecase "Consulter l'historique\ndes collectes" as UC_MagHist
@@ -79,15 +83,17 @@ rectangle "Plateforme Anti-Gaspi" {
         usecase "Configurer les\nnotifications push" as UC_AdmNotif
         usecase "Gérer la conformité\nAFSCA (traçabilité)" as UC_AdmAFSCA
         usecase "Gérer les forfaits\nColis Surprise" as UC_AdmSurprise
-        usecase "Gérer les fournisseurs\nB2B et demandes de rachat" as UC_AdmSupplier
+        usecase "Prospecter les producteurs\net passer des commandes d'achat" as UC_AdmPurchase
+        usecase "Gérer les producteurs\npartenaires" as UC_AdmSupplier
     }
 
-    ' ── Fournisseur B2B ──
-    package "Espace Fournisseur B2B" {
-        usecase "S'inscrire comme\nfournisseur" as UC_FourReg
-        usecase "Soumettre une offre\nde rachat (grandes quantités)" as UC_FourOffer
-        usecase "Consulter le statut\nde ses demandes" as UC_FourStatus
-        usecase "Mettre à jour son\nprofil entreprise" as UC_FourProfile
+    ' ── Producteur ──
+    package "Espace Producteur" {
+        usecase "S'inscrire comme\nproducteur partenaire" as UC_ProdReg
+        usecase "Déclarer des produits\nnon conformes disponibles" as UC_ProdDeclare
+        usecase "Recevoir et confirmer\nune commande d'achat FoodFirst" as UC_ProdOrder
+        usecase "Consulter l'historique\nde ses ventes" as UC_ProdHistory
+        usecase "Mettre à jour son\nprofil entreprise" as UC_ProdProfile
     }
 }
 
@@ -109,10 +115,19 @@ Client --> UC_SurpriseHist
 ' ── Relations Magasin ──
 Magasin --> UC_MagAuth
 Magasin --> UC_Check
+Magasin --> UC_Reason
+Magasin --> UC_SubReason
+Magasin --> UC_Notes
+Magasin --> UC_DiscountOverride
 Magasin --> UC_Qty
 Magasin --> UC_Publish
 Magasin --> UC_MagHist
 Magasin --> UC_MagDash
+
+UC_Check ..> UC_Reason : <<include>>
+UC_Reason ..> UC_SubReason : <<extend>>
+UC_Reason ..> UC_Notes : <<extend>>
+UC_Reason ..> UC_DiscountOverride : <<extend>>
 
 ' ── Relations Livreur ──
 Livreur --> UC_LivList
@@ -133,13 +148,15 @@ Admin --> UC_AdmSub
 Admin --> UC_AdmNotif
 Admin --> UC_AdmAFSCA
 Admin --> UC_AdmSurprise
+Admin --> UC_AdmPurchase
 Admin --> UC_AdmSupplier
 
-' ── Relations Fournisseur B2B ──
-Fournisseur --> UC_FourReg
-Fournisseur --> UC_FourOffer
-Fournisseur --> UC_FourStatus
-Fournisseur --> UC_FourProfile
+' ── Relations Producteur ──
+Producteur --> UC_ProdReg
+Producteur --> UC_ProdDeclare
+Producteur --> UC_ProdOrder
+Producteur --> UC_ProdHistory
+Producteur --> UC_ProdProfile
 
 ' ── Relations systèmes externes ──
 UC_Pay --> Stripe : <<include>>
@@ -153,5 +170,22 @@ UC_AdmNotif --> FCM : <<include>>
 UC_Cart ..> UC_Order : <<extend>>
 UC_Order ..> UC_Track : <<extend>>
 UC_LivConf ..> UC_Rate : <<extend>>
+
+note bottom of UC_ProdDeclare
+    **MODÈLE D'APPROVISIONNEMENT — 3 SOURCES**
+    n°1 (FOCUS) — Invendables magasin
+      (Reason = Unsellable) :
+      emballage abîmé, alvéole incomplète,
+      surstock, défauts d'emballage 666.
+      Ressource principale en volume.
+    n°2 — Invendus DLC magasin
+      (Reason = NearExpiry) :
+      produits frais à péremption J+1.
+    n°3 — Achat en gros producteurs
+      (SourceType = ProducerBulk) :
+      marchandise non conforme à la vente
+      mais conforme à la consommation.
+      Stock permanent en entrepôt.
+end note
 
 @enduml

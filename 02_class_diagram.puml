@@ -118,8 +118,10 @@ package "Magasins & Catalogue" #FFF3E0 {
 
     class StoreInventory {
         + Id : Guid <<PK>>
-        + StoreId : Guid <<FK>>
+        + StoreId : Guid? <<FK>>
+        + SupplierId : Guid? <<FK>>
         + ProductTemplateId : Guid <<FK>>
+        + SourceType : SourceType <<enum>>
         + SelectedRange : PriceRange <<enum>>
         + Quantity : int
         + AvailableQuantity : int
@@ -127,12 +129,38 @@ package "Magasins & Catalogue" #FFF3E0 {
         + CheckedAt : DateTime
         + CheckedByUserId : Guid <<FK>>
         + IsPublished : bool
+        + BulkPurchaseOrderId : Guid? <<FK>>
+        + Reason : ListingReason <<enum>>
+        + UnsellableSubReason : UnsellableSubReason? <<enum>>
+        + DiscountPercentOverride : int?
+        + ReasonNotes : string?
         --
         <<enum>> PriceRange
         Low | Mid | High
         --
-        Le magasin coche et publie.
-        Prix client = prix gamme x 50%
+        <<enum>> SourceType
+        ProducerBulk | PartnerStore
+        --
+        <<enum>> ListingReason
+        Unsellable (focus n°1)
+        NearExpiry  (DLC J+1)
+        --
+        <<enum>> UnsellableSubReason
+        DamagedPackaging
+        IncompletePack
+        Overstock
+        PackagingDefect666
+        --
+        SourceType :
+        - PartnerStore : magasin (focus)
+        - ProducerBulk : achat producteur
+        Reason :
+        - Unsellable : invendable
+          (4 sous-types via UnsellableSubReason)
+        - NearExpiry : DLC J+1
+        DiscountPercentOverride surcharge
+        ProductTemplate.DiscountPercent (50%)
+        ReasonNotes : ex. "alvéole à 11 œufs"
     }
 }
 
@@ -318,9 +346,14 @@ package "Colis Surprise" #E0F7FA {
 }
 
 ' ══════════════════════════════════════════
-' FOURNISSEURS B2B (Usines & Professionnels)
+' PRODUCTEURS & APPROVISIONNEMENT (canal n°3)
+' Achat en gros de marchandise non conforme
+' à la vente mais conforme à la consommation.
+' Coexiste avec les deux canaux magasin :
+'   n°1 Invendables magasin (Reason=Unsellable)
+'   n°2 Invendus DLC magasin (Reason=NearExpiry)
 ' ══════════════════════════════════════════
-package "Fournisseurs B2B" #FFEBEE {
+package "Producteurs & Approvisionnement" #FFEBEE {
 
     class Supplier {
         + Id : Guid <<PK>>
@@ -333,34 +366,53 @@ package "Fournisseurs B2B" #FFEBEE {
         + Address : string
         + PostalCode : string
         + City : string
+        + Region : string
         + Description : string
+        + ProductionType : string
         + IsApproved : bool
+        + IsActive : bool
         + CreatedAt : DateTime
         + ApprovedAt : DateTime?
         --
         <<enum>> SupplierType
-        Factory | FoodIndustry
-        Wholesaler | Producer
+        Farmer | Producer
+        FoodIndustry | Cooperative
+        --
+        Producteurs dont la marchandise
+        est non conforme à la vente
+        (calibre, aspect, emballage)
+        mais conforme à la consommation.
     }
 
-    class BulkPurchaseRequest {
+    class BulkPurchaseOrder {
         + Id : Guid <<PK>>
         + SupplierId : Guid <<FK>>
+        + InitiatedByUserId : Guid <<FK>>
         + ProductDescription : string
         + CategoryId : Guid? <<FK>>
+        + NonConformityReason : string
         + Quantity : int
         + Unit : string
-        + ProposedPricePerUnit : decimal?
+        + NegotiatedPricePerUnit : decimal
+        + TotalAmount : decimal
         + ExpirationDate : DateTime
-        + Status : RequestStatus <<enum>>
+        + Status : OrderStatus <<enum>>
+        + PickupDate : DateTime?
+        + PickupAddress : string?
         + AdminNotes : string?
         + CreatedAt : DateTime
-        + ReviewedAt : DateTime?
-        + ReviewedByUserId : Guid? <<FK>>
+        + ConfirmedAt : DateTime?
+        + DeliveredToWarehouseAt : DateTime?
         --
-        <<enum>> RequestStatus
-        Pending | UnderReview
-        Accepted | Rejected | Expired
+        <<enum>> OrderStatus
+        Draft | SentToProducer
+        Confirmed | InTransit
+        DeliveredToWarehouse
+        Cancelled | Expired
+        --
+        FoodFirst initie la commande.
+        Le producteur confirme.
+        Produits livrés à l'entrepôt.
     }
 }
 
@@ -389,9 +441,12 @@ package "Notifications & Traçabilité" #FFF9C4 {
     class TraceabilityLog {
         + Id : Guid <<PK>>
         + OrderItemId : Guid <<FK>>
-        + StoreId : Guid <<FK>>
+        + StoreId : Guid? <<FK>>
+        + SupplierId : Guid? <<FK>>
+        + SourceType : SourceType <<enum>>
         + ProductName : string
         + BatchNumber : string?
+        + NonConformityReason : string?
         + ExpirationDate : DateTime
         + CollectedAt : DateTime
         + CollectedTemperature : decimal?
@@ -400,7 +455,9 @@ package "Notifications & Traçabilité" #FFF9C4 {
         + IsCompliant : bool
         --
         Conformité AFSCA
-        Traçabilité magasin → client
+        Traçabilité producteur/magasin → client
+        NonConformityReason : calibre, aspect,
+        emballage abîmé, etc.
     }
 }
 
@@ -441,7 +498,9 @@ SurpriseBoxSubscription "0..*" --> "1" SurpriseBoxPlan : basé sur >
 SurpriseBoxSubscription "0..*" --> "1" Address : livré à >
 SurpriseBoxSubscription "1" --> "0..*" Order : génère >
 
-Supplier "1" --> "0..*" BulkPurchaseRequest : propose >
-BulkPurchaseRequest "0..*" --> "0..1" ProductCategory : concerne >
+Supplier "1" --> "0..*" BulkPurchaseOrder : fournit >
+Supplier "1" --> "0..*" StoreInventory : approvisionne >
+BulkPurchaseOrder "0..*" --> "0..1" ProductCategory : concerne >
+BulkPurchaseOrder "1" --> "0..*" StoreInventory : génère >
 
 @enduml

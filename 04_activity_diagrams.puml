@@ -21,14 +21,70 @@ skinparam partition {
 
 title Workflow opérationnel quotidien — Plateforme Anti-Gaspi Bruxelles
 
-|#FFF3E0| Magasin (avant 17h)
+|#FFEBEE| Approvisionnement Producteurs
+|#FFF3E0| Magasin partenaire (complément)
 |#E3F2FD| Client (8h → 17h)
 |#E8F5E9| Système / API
 |#F3E5F5| Préparateur (17h → 6h)
 |#BBDEFB| Livreur (6h → 11h)
 
-|Magasin (avant 17h)|
+|Approvisionnement Producteurs|
 start
+
+note right
+    **CANAL n°3 — ACHAT PRODUCTEURS**
+    FoodFirst achète en gros
+    de la marchandise non conforme
+    à la vente mais conforme
+    à la consommation chez
+    les producteurs directement.
+    Stock permanent en entrepôt,
+    coexiste avec les canaux magasin
+    (n°1 Invendables, n°2 DLC J+1).
+end note
+
+:Acheteur FoodFirst consulte
+les lots disponibles déclarés
+par les producteurs partenaires;
+
+:Évalue les besoins :
+stock entrepôt, demande clients,
+capacité de stockage;
+
+:Passe commande d'achat
+auprès du producteur
+(prix négocié, quantité, date retrait);
+
+:Producteur confirme
+la commande;
+
+:Retrait des marchandises
+chez le producteur;
+
+:Réception à l'entrepôt :
+contrôle qualité, température,
+attribution lot, conformité AFSCA;
+
+|Système / API|
+:Enregistre le stock producteur
+dans SQL Server
+(StoreInventory.SourceType = ProducerBulk
+StoreInventory.IsPublished = true);
+
+' ═══════════ FOCUS : INVENDABLES & DLC MAGASINS ═══════════
+
+|Magasin partenaire (complément)|
+
+note right
+    **CANAUX n°1 & n°2 — FOCUS MAGASIN**
+    n°1 Invendables (Reason = Unsellable) :
+      ressource principale en volume.
+      4 sous-types via UnsellableSubReason :
+      DamagedPackaging, IncompletePack,
+      Overstock, PackagingDefect666.
+    n°2 DLC J+1 (Reason = NearExpiry) :
+      produits frais à péremption imminente.
+end note
 
 :Employé se connecte
 sur la tablette (back-office Angular);
@@ -36,17 +92,32 @@ sur la tablette (back-office Angular);
 :Consulte le catalogue
 produits pré-rempli;
 
-:Coche les produits disponibles
-Sélectionne la gamme (bas/milieu/haut)
-Saisit les quantités;
+:Pour chaque produit, coche
+et qualifie :
+- Gamme (bas/milieu/haut)
+- Quantité
+- Reason (Unsellable | NearExpiry)
+- UnsellableSubReason si Unsellable
+- ReasonNotes (libre, ex. "11 œufs/12")
+- DiscountPercentOverride (optionnel,
+  sinon -50% par défaut);
 
 :Valide et publie
-l'offre du jour;
+l'offre du jour
+(invendables + DLC J+1);
 
 |Système / API|
-:Enregistre l'inventaire
+:Valide la cohérence
+(Unsellable → sub-reason requis,
+NearExpiry → DLC ≤ J+1,
+DiscountPercentOverride ∈ [0,100]);
+
+:Enregistre l'inventaire magasin
 dans SQL Server
-(StoreInventory.IsPublished = true);
+(StoreInventory.SourceType = PartnerStore,
+Reason, UnsellableSubReason, ReasonNotes,
+DiscountPercentOverride,
+IsPublished = true);
 
 :Envoie notifications push
 aux clients de la zone
@@ -91,14 +162,16 @@ end note
 :Envoie confirmation
 au client par push + email;
 
-|Magasin (avant 17h)|
+|Magasin partenaire (complément)|
 
-' ═══════════ PHASE COLLECTE ═══════════
+' ═══════════ PHASE COLLECTE INVENDUS ═══════════
 
 |Système / API|
 :17h00 — Génère la liste
-de collecte par magasin
-(agrège toutes les commandes);
+de collecte des invendus
+par magasin partenaire
+(agrège les commandes nécessitant
+des produits PartnerStore);
 
 |Préparateur (17h → 6h)|
 :17h00 — Reçoit la liste
@@ -107,8 +180,8 @@ de collecte (app back-office);
 :Se rend dans chaque
 magasin partenaire de la zone;
 
-partition "Collecte en magasin" {
-    :Récupère les produits
+partition "Collecte invendus en magasin" {
+    :Récupère les invendus
     cochés et commandés;
 
     :Vérifie la conformité
@@ -131,7 +204,18 @@ partition "Collecte en magasin" {
 }
 
 :Retour à l'entrepôt
-avec tous les produits;
+avec les invendus collectés;
+
+note right
+    Les produits en entrepôt proviennent
+    de 3 sources coexistantes :
+    - n°1 Invendables magasins
+      (Reason=Unsellable, focus en volume)
+    - n°2 DLC J+1 magasins
+      (Reason=NearExpiry)
+    - n°3 Stock producteurs
+      (SourceType=ProducerBulk, permanent)
+end note
 
 ' ═══════════ PHASE PRÉPARATION ═══════════
 
@@ -312,10 +396,14 @@ stop
 
 note right
     **HORAIRES CLÉS**
+    En continu : Achat en gros producteurs
+    (canal n°3, stock entrepôt permanent)
     08h-17h : Clients commandent
-    Avant 17h : Magasins cochent
-    17h-22h : Collecte en magasin
+    Avant 17h : Magasins cochent et qualifient
+       les invendables (focus n°1) + DLC J+1 (n°2)
+    17h-22h : Collecte chez les magasins partenaires
     22h-05h : Tri & emballage
+    (invendables + DLC + stock producteurs)
     06h-11h : Livraisons
     11h-12h : Bilan & dons
 end note
@@ -543,10 +631,12 @@ stop
 @enduml
 
 
-@startuml ACT_04_FournisseurB2B
+@startuml ACT_04_AchatProducteurs
 ' ============================================================
-' DIAGRAMME D'ACTIVITÉ — RACHAT FOURNISSEUR B2B
-' Usines & professionnels agroalimentaire
+' DIAGRAMME D'ACTIVITÉ — ACHAT EN GROS PRODUCTEURS
+' Canal d'approvisionnement n°3 (coexiste avec n°1 invendables
+' magasin et n°2 DLC J+1 magasin — focus = canal n°1)
+' Marchandise non conforme à la vente, conforme à la consommation
 ' ============================================================
 
 skinparam backgroundColor #FAFAFA
@@ -556,16 +646,16 @@ skinparam activity {
     ArrowColor #B71C1C
 }
 
-title Processus de rachat — Fournisseurs B2B (Usines & Professionnels)
+title Processus d'achat en gros — Producteurs (Canal n°3, coexiste)
 
-|#FFEBEE| Fournisseur (Usine/Pro)
+|#FFEBEE| Producteur
 |#E8F5E9| Système / API
-|#F3E5F5| Admin
+|#F3E5F5| Acheteur FoodFirst
 
-|Fournisseur (Usine/Pro)|
+|Producteur|
 start
 
-:Accède au portail fournisseur
+:Accède au portail producteur
 sur la plateforme;
 
 if (Déjà inscrit ?) then (oui)
@@ -575,128 +665,186 @@ else (non)
     :Remplit le formulaire d'inscription :
     - Nom de l'entreprise
     - Numéro de TVA
-    - Type (Usine / Industrie agro / Grossiste)
+    - Type (Agriculteur / Producteur / Coopérative)
+    - Type de production
+    - Région
     - Coordonnées (email, téléphone)
     - Adresse;
 
     |Système / API|
-    :Enregistre le fournisseur
+    :Enregistre le producteur
     (Supplier.IsApproved = false);
 
-    :Notifie l'admin
-    "Nouveau fournisseur en attente
+    :Notifie l'acheteur FoodFirst
+    "Nouveau producteur en attente
     de validation";
 
-    |Admin|
+    |Acheteur FoodFirst|
     :Vérifie les informations
-    du fournisseur
-    (numéro TVA, légitimité);
+    du producteur
+    (numéro TVA, type de production,
+    capacité d'approvisionnement);
 
-    if (Fournisseur légitime ?) then (oui)
-        :Approuve le fournisseur
+    if (Producteur légitime ?) then (oui)
+        :Approuve le producteur
         Supplier.IsApproved = true;
 
         |Système / API|
-        :Notifie le fournisseur
+        :Notifie le producteur
         "Votre compte est activé !";
     else (non)
         :Rejette l'inscription
         avec motif;
 
         |Système / API|
-        :Notifie le fournisseur
+        :Notifie le producteur
         "Inscription refusée : {motif}";
         stop
     endif
 
-    |Fournisseur (Usine/Pro)|
+    |Producteur|
 endif
 
-' ═══════ SOUMISSION D'UNE OFFRE DE RACHAT ═══════
+' ═══════ DÉCLARATION DE PRODUITS NON CONFORMES ═══════
 
-:Soumet une offre de rachat :
+:Déclare des produits non conformes
+disponibles à la vente en gros :
 - Description des produits
-- Catégorie (Fruits, Crèmerie, etc.)
+- Catégorie (Fruits, Légumes, etc.)
+- Raison de non-conformité
+  (calibre, aspect, emballage)
 - Quantité disponible
-- Prix proposé par unité
+- Prix suggéré par unité
 - Date limite de consommation;
 
 note right
-    **RACHAT GRANDES QUANTITÉS**
-    Les usines et professionnels de
-    l'agroalimentaire peuvent proposer
-    des lots importants de produits
-    (surplus de production, fin de série,
-    DLC courte, etc.)
+    **MARCHANDISE NON CONFORME**
+    Produits que le producteur devrait
+    autrement détruire car non conformes
+    à la vente en magasin :
+    - Calibre hors norme
+    - Aspect visuel (forme, couleur)
+    - Emballage abîmé
+    - Surplus de production
+    **Mais conformes à la consommation !**
 end note
 
 |Système / API|
-:Enregistre la demande
-BulkPurchaseRequest.Status = Pending;
+:Enregistre la déclaration
+de disponibilité;
 
-:Notifie l'admin
-"Nouvelle offre de rachat à examiner";
+:Notifie l'acheteur FoodFirst
+"Nouveau lot disponible
+chez {producteur}";
 
-|Admin|
-:Examine l'offre de rachat :
-- Qualité / conformité AFSCA
-- Prix proposé vs prix marché
+' ═══════ ACHAT PAR FOODFIRST ═══════
+
+|Acheteur FoodFirst|
+:Consulte les lots disponibles
+chez les producteurs partenaires;
+
+:Évalue les besoins :
+- Demande client dans les zones
+- Stock actuel en entrepôt
 - Capacité de stockage
-- Demande dans les zones;
+- Conformité AFSCA;
 
-if (Offre intéressante ?) then (oui)
-    :Passe en revue détaillée
-    RequestStatus = UnderReview;
+if (Lot intéressant ?) then (oui)
 
-    :Négocie les conditions
-    avec le fournisseur si nécessaire;
+    :Négocie le prix avec le producteur
+    (téléphone ou via la plateforme);
 
-    if (Accord conclu ?) then (oui)
-        :Accepte l'offre
-        RequestStatus = Accepted;
-
-        |Système / API|
-        :Crée les entrées de stock
-        correspondantes
-        (ProductTemplate + StoreInventory);
-
-        :Notifie le fournisseur
-        "Offre acceptée !
-        Coordonnons la livraison.";
-
-        :Planifie la collecte
-        des produits auprès
-        du fournisseur;
-
-        note right
-            Les produits rachetés en gros
-            intègrent le catalogue normal
-            et sont distribués aux clients
-            via le flux standard
-            (commandes + colis surprise).
-        end note
-
-    else (non)
-        :Rejette après négociation
-        RequestStatus = Rejected;
+    if (Accord sur le prix ?) then (oui)
+        :Passe une commande d'achat :
+        - Quantité souhaitée
+        - Prix négocié par unité
+        - Date de retrait prévue;
 
         |Système / API|
-        :Notifie le fournisseur
-        "Offre déclinée : {motif}";
+        :Enregistre la commande
+        BulkPurchaseOrder.Status = SentToProducer;
+
+        :Notifie le producteur
+        "Commande d'achat reçue —
+        Veuillez confirmer";
+
+        |Producteur|
+        :Confirme la commande
+        et la date de retrait;
+
+        |Système / API|
+        :BulkPurchaseOrder.Status = Confirmed;
+
+        :Notifie l'acheteur
+        "Commande confirmée !
+        Retrait prévu le {date}";
+
+        ' ═══════ RETRAIT ET RÉCEPTION ═══════
+
+        |Acheteur FoodFirst|
+        :Se rend chez le producteur
+        pour retirer la marchandise;
+
+        :Contrôle qualité sur place :
+        - Vérification quantité
+        - État des produits
+        - Conformité consommation
+        - Température (chaîne du froid);
+
+        if (Marchandise conforme ?) then (oui)
+            :Charge la marchandise
+            et transporte à l'entrepôt;
+
+            :Réception entrepôt :
+            - Stockage en chambre froide
+            - Attribution numéro de lot
+            - Enregistrement traçabilité AFSCA;
+
+            |Système / API|
+            :BulkPurchaseOrder.Status = DeliveredToWarehouse;
+
+            :Crée les entrées de stock
+            (ProductTemplate + StoreInventory)
+            SourceType = ProducerBulk;
+
+            :Publie les produits
+            dans le catalogue
+            IsPublished = true;
+
+            note right
+                Les produits des producteurs
+                constituent le stock permanent
+                de l'entrepôt (SourceType = ProducerBulk).
+                Ils coexistent avec les apports magasins :
+                - Invendables (PartnerStore + Unsellable),
+                  focus n°1 en volume
+                - DLC J+1 (PartnerStore + NearExpiry)
+                Ensemble, ils forment l'assortiment
+                complet proposé aux clients.
+            end note
+
+        else (non)
+            :Signale le problème
+            au producteur;
+
+            |Système / API|
+            :BulkPurchaseOrder.Status = Cancelled;
+            :Notifie le producteur
+            "Marchandise non conforme
+            à la consommation : {motif}";
+        endif
+
+    else (non — prix non convenu)
+        :Décline le lot;
     endif
 
-else (non)
-    :Rejette l'offre
-    RequestStatus = Rejected;
-
-    |Système / API|
-    :Notifie le fournisseur
-    "Offre déclinée : {motif}";
+else (non — pas de besoin)
+    :Lot ignoré pour le moment;
 endif
 
-|Fournisseur (Usine/Pro)|
-:Consulte le statut
-de ses demandes;
+|Producteur|
+:Consulte l'historique
+de ses ventes et commandes;
 
 stop
 

@@ -31,6 +31,19 @@ actor "Livreur\n(PWA)" as Livreur
 
 Client -> API : GET /api/products/available?zone={zoneId}
 API -> DB : SELECT StoreInventory\nWHERE IsPublished = true\nAND AvailableQuantity > 0
+note right of DB
+    Inclut les 3 sources (même endpoint,
+    différenciées par Reason / SourceType) :
+    - n°1 PartnerStore + Reason=Unsellable
+      (invendables magasin — focus)
+    - n°2 PartnerStore + Reason=NearExpiry
+      (DLC J+1 magasin)
+    - n°3 ProducerBulk
+      (achat en gros producteurs)
+    Le DTO renvoyé expose Reason,
+    UnsellableSubReason et ReasonNotes
+    pour l'affichage de badges côté front.
+end note
 DB --> API : Liste produits disponibles
 API --> Client : Catalogue filtré par zone
 
@@ -210,24 +223,43 @@ API -> DB : SELECT ProductTemplates\nORDER BY Category
 DB --> API : Catalogue complet\n(toutes catégories)
 API --> BO : Liste des produits\navec cases à cocher
 
-Emp -> BO : Coche "Œufs 12 pièces"\nSélectionne "Haut de gamme"\nQuantité: 5
+Emp -> BO : Coche "Œufs 12 pièces"\nGamme: "Haut" — Quantité: 5\nReason: Unsellable\nSubReason: IncompletePack\nNotes: "alvéole à 11 œufs au lieu de 12"\nDiscountOverride: 50
 
-Emp -> BO : Coche "Poulet entier"\nSélectionne "Milieu de gamme"\nQuantité: 3
+Emp -> BO : Coche "Poulet entier"\nGamme: "Milieu" — Quantité: 3\nReason: NearExpiry\n(DLC demain, pas de sub-reason)
 
-Emp -> BO : Coche "Yaourt x4"\nSélectionne "Bas de gamme"\nQuantité: 10
+Emp -> BO : Coche "Yaourt x4"\nGamme: "Bas" — Quantité: 10\nReason: Unsellable\nSubReason: DamagedPackaging\nDiscountOverride: 40\n(défaut cosmétique mineur → -40%)
 
 note over Emp, BO
-    L'employé ne saisit PAS les prix.
-    Il coche le produit, choisit la gamme
-    (bas/milieu/haut) et la quantité.
-    Le prix est prédéfini dans le système.
+    L'employé ne saisit PAS les prix de base.
+    Pour chaque produit il :
+    1) coche le produit et choisit la gamme
+       (bas/milieu/haut)
+    2) saisit la quantité
+    3) qualifie la raison de mise en vente :
+       - Unsellable (invendable) : choisir
+         le sous-type (emballage abîmé,
+         alvéole incomplète, surstock, 666)
+       - NearExpiry (DLC J+1) : pas de sous-type
+    4) ajoute une note libre si pertinent
+       (ex. "alvéole à 11 œufs au lieu de 12")
+    5) [optionnel] surcharge la décote
+       (DiscountPercentOverride)
+       Sinon -50% par défaut.
 end note
 
 == Publication ==
 
 Emp -> BO : Clique "Publier l'offre du jour"
-BO -> API : POST /api/stores/{id}/inventory/publish\n{items: [{productId, range, qty}, ...]}
-API -> DB : INSERT/UPDATE StoreInventory\nSET IsPublished = true
+BO -> API : POST /api/stores/{id}/inventory/publish\n{items: [{productId, range, qty,\nreason, unsellableSubReason?,\nreasonNotes?, discountPercentOverride?}, ...]}
+note right of API
+    Validation côté service :
+    - Reason = Unsellable
+      → unsellableSubReason obligatoire
+    - Reason = NearExpiry
+      → ExpirationDate ≤ J+1
+    - discountPercentOverride dans [0, 100]
+end note
+API -> DB : INSERT/UPDATE StoreInventory\nSET IsPublished = true,\nReason, UnsellableSubReason,\nReasonNotes, DiscountPercentOverride
 DB --> API : Inventaire publié
 API --> BO : ✅ "8 produits publiés\nsur la plateforme"
 
@@ -389,11 +421,12 @@ API -> DB : UPDATE Order rating\n+ stocke préférences pour\naffiner les procha
 @enduml
 
 
-@startuml SEQ_05_FournisseurB2B
+@startuml SEQ_05_AchatProducteurs
 ' ============================================================
-' DIAGRAMME DE SÉQUENCE 5 — FOURNISSEUR B2B
-' Inscription et rachat de grandes quantités
-' (Usines & Professionnels agroalimentaire)
+' DIAGRAMME DE SÉQUENCE 5 — ACHAT PRODUCTEURS
+' FoodFirst achète en gros de la marchandise non conforme
+' à la vente mais conforme à la consommation
+' (Canal d'approvisionnement principal)
 ' ============================================================
 
 skinparam backgroundColor #FAFAFA
@@ -403,101 +436,124 @@ skinparam sequence {
     ParticipantBorderColor #B71C1C
 }
 
-title Flux Fournisseur B2B — Rachat de grandes quantités
+title Flux d'approvisionnement principal — Achat en gros chez les producteurs
 
-actor "Fournisseur\n(Usine/Pro Agro)" as Four
+actor "Admin /\nAcheteur\nFoodFirst" as Admin
 participant "API\nASP.NET" as API
 database "SQL Server" as DB
 participant "Firebase\nFCM" as FCM
-actor "Admin" as Admin
+actor "Producteur\n(Agriculteur/Agro)" as Prod
 
-== Inscription fournisseur ==
+== Phase 1 : Inscription du producteur ==
 
-Four -> API : POST /api/suppliers/register\n{companyName, contactName,\nemail, phone, vatNumber,\ntype: "Factory",\naddress, description}
+Prod -> API : POST /api/suppliers/register\n{companyName, contactName,\nemail, phone, vatNumber,\ntype: "Farmer",\nregion, productionType,\naddress, description}
 API -> DB : INSERT Supplier\n(IsApproved = false)
 DB --> API : Supplier créé
-API --> Four : ✅ Demande enregistrée\n"En attente de validation"
+API --> Prod : ✅ Demande enregistrée\n"En attente de validation"
 
-API -> FCM : Push notification admin\n"Nouveau fournisseur B2B\nen attente de validation"
-FCM --> Admin : 🔔 Nouveau fournisseur
+API -> FCM : Push notification admin\n"Nouveau producteur\nen attente de validation"
+FCM --> Admin : 🔔 Nouveau producteur
 
 Admin -> API : GET /api/admin/suppliers?status=pending
-API --> Admin : Liste fournisseurs en attente
+API --> Admin : Liste producteurs en attente
 
-Admin -> Admin : Vérifie TVA, légitimité,\ncapacité de production
+Admin -> Admin : Vérifie TVA, légitimité,\ntype de production,\ncapacité d'approvisionnement
 
 Admin -> API : PUT /api/admin/suppliers/{id}/approve
 API -> DB : UPDATE Supplier\nSET IsApproved = true
-API -> FCM : Push notification fournisseur\n"Votre compte est validé !"
-FCM --> Four : 🔔 Compte activé
+API -> FCM : Push notification producteur\n"Votre compte est validé !"
+FCM --> Prod : 🔔 Compte activé
 
-== Soumission d'une offre de rachat ==
+== Phase 2 : Déclaration de produits non conformes ==
 
-Four -> API : POST /api/suppliers/bulk-offers\n{productDescription: "Yaourts\nnature Bio - lot de 5000",\ncategoryId: "cremerie",\nquantity: 5000, unit: "pièces",\nproposedPrice: 0.30,\nexpirationDate: "2026-05-15"}
+Prod -> API : POST /api/suppliers/available-products\n{productDescription: "Carottes\nbio - calibre hors norme",\ncategoryId: "legumes",\nquantity: 2000, unit: "kg",\nnonConformityReason: "calibre",\nexpirationDate: "2026-05-20",\nsuggestedPrice: 0.40}
 
-note right of Four
-    Les usines et professionnels
-    agroalimentaire peuvent proposer
-    des lots importants :
+note right of Prod
+    **PRODUITS NON CONFORMES**
+    Marchandise non conforme à la vente
+    mais conforme à la consommation :
+    - Calibre hors norme (trop petit/grand)
+    - Aspect visuel (forme, couleur)
+    - Emballage abîmé
     - Surplus de production
-    - Fin de série
-    - DLC courte
-    - Déstockage
+    Produits que le producteur devrait
+    autrement détruire.
 end note
 
-API -> DB : INSERT BulkPurchaseRequest\n(Status = Pending)
-DB --> API : Request créée
-API --> Four : ✅ Offre soumise\n"En cours d'examen"
+API -> DB : INSERT AvailableProduct\n(Status = Available)
+DB --> API : Déclaration enregistrée
+API --> Prod : ✅ Produits déclarés\ndisponibles sur la plateforme
 
-API -> FCM : Push notification admin\n"Nouvelle offre de rachat :\n5000 yaourts Bio à 0.30€/pce"
-FCM --> Admin : 🔔 Offre de rachat
+API -> FCM : Push notification admin\n"Nouveau lot disponible :\n2000 kg carottes bio\nchez Ferme Dupont"
+FCM --> Admin : 🔔 Produits disponibles
 
-== Examen et négociation ==
+== Phase 3 : Commande d'achat par FoodFirst ==
 
-Admin -> API : GET /api/admin/bulk-offers/{id}
-API --> Admin : Détails de l'offre\n+ profil fournisseur
+Admin -> API : GET /api/admin/available-products\n?status=available
+API --> Admin : Liste des lots disponibles\nchez tous les producteurs
 
-Admin -> API : PUT /api/admin/bulk-offers/{id}/review
-API -> DB : UPDATE BulkPurchaseRequest\nSET Status = 'UnderReview'
+Admin -> Admin : Évalue les besoins :\n- Demande client dans les zones\n- Stock entrepôt actuel\n- Capacité de stockage\n- Conformité AFSCA
+
+Admin -> API : POST /api/admin/bulk-orders\n{supplierId, products: [\n{description: "Carottes bio",\nquantity: 1500, unit: "kg",\nnegotiatedPrice: 0.35,\ncategoryId: "legumes"}],\npickupDate: "2026-04-25",\nnotes: "Calibre hors norme OK"}
 
 note over Admin
-    L'admin évalue :
-    - Conformité AFSCA (DLC, qualité)
-    - Prix vs marché
-    - Capacité de stockage entrepôt
-    - Demande client dans les zones
+    **C'EST FOODFIRST QUI ACHÈTE**
+    FoodFirst est l'acheteur proactif.
+    Il négocie les prix et passe
+    commande auprès du producteur.
+    Ce n'est pas le producteur
+    qui soumet une offre.
 end note
 
-alt Offre acceptée
-    Admin -> API : PUT /api/admin/bulk-offers/{id}/accept\n{adminNotes: "Bon prix,\nforte demande crèmerie"}
-    API -> DB : UPDATE BulkPurchaseRequest\nSET Status = 'Accepted'
+API -> DB : INSERT BulkPurchaseOrder\n(Status = SentToProducer)
+DB --> API : Commande créée
+API -> FCM : Push producteur\n"Nouvelle commande d'achat\nFoodFirst : 1500 kg carottes\nà 0.35€/kg — Confirmez SVP"
+FCM --> Prod : 🔔 Commande reçue
 
-    API -> DB : INSERT ProductTemplate (si nouveau)\nINSERT StoreInventory\n(stock grossiste intégré au catalogue)
+== Phase 4 : Confirmation par le producteur ==
 
-    note over API
-        Les produits rachetés en gros
-        sont intégrés au catalogue
-        et distribués via :
-        - Commandes clients normales
-        - Colis surprise
-        - Paniers abonnement
-    end note
+Prod -> API : PUT /api/suppliers/orders/{id}/confirm\n{confirmedQuantity: 1500,\npickupNotes: "Disponible\nle 25/04 entre 8h et 12h"}
+API -> DB : UPDATE BulkPurchaseOrder\nSET Status = 'Confirmed'
 
-    API -> FCM : Push fournisseur\n"Offre acceptée !\nContactez-nous pour\nla livraison à l'entrepôt."
-    FCM --> Four : 🔔 Offre acceptée
+API -> FCM : Push admin\n"Commande confirmée par\nFerme Dupont — retrait le 25/04"
+FCM --> Admin : 🔔 Commande confirmée
 
-else Offre rejetée
-    Admin -> API : PUT /api/admin/bulk-offers/{id}/reject\n{adminNotes: "DLC trop courte\npour notre logistique"}
-    API -> DB : UPDATE BulkPurchaseRequest\nSET Status = 'Rejected'
-    API -> FCM : Push fournisseur\n"Offre déclinée : {motif}"
-    FCM --> Four : 🔔 Offre déclinée
-end
+== Phase 5 : Réception à l'entrepôt ==
 
-== Suivi des demandes ==
+Admin -> API : PUT /api/admin/bulk-orders/{id}/received\n{actualQuantity: 1480,\ntemperature: 4.5,\nbatchNumber: "LOT-2026-0425",\nqualityNotes: "Conforme AFSCA"}
 
-Four -> API : GET /api/suppliers/my-offers
-API -> DB : SELECT BulkPurchaseRequests\nWHERE SupplierId = current
-DB --> API : Historique des offres
-API --> Four : Liste des offres\n+ statuts (Pending, Accepted, etc.)
+note over API
+    **CONTRÔLE QUALITÉ À RÉCEPTION**
+    - Vérification quantité reçue
+    - Contrôle température (chaîne du froid)
+    - Attribution numéro de lot
+    - Validation conformité AFSCA
+    (consommation OK malgré non-conformité vente)
+end note
+
+API -> DB : UPDATE BulkPurchaseOrder\nSET Status = 'DeliveredToWarehouse'
+API -> DB : INSERT ProductTemplate (si nouveau)\nINSERT StoreInventory\n(SourceType = 'ProducerBulk',\nSupplierId = producteur,\nBulkPurchaseOrderId = commande)
+
+note over API
+    Les produits achetés en gros
+    intègrent le catalogue normal
+    et sont distribués via :
+    - Commandes clients normales
+    - Colis surprise
+    - Paniers abonnement
+    Complétés par les invendus
+    des magasins partenaires
+    (SourceType = 'PartnerStore').
+end note
+
+API -> FCM : Push clients de la zone\n"Nouveaux produits frais\ndisponibles — anti-gaspi !"
+FCM --> Admin : Catalogue mis à jour
+
+== Suivi des ventes ==
+
+Prod -> API : GET /api/suppliers/my-orders
+API -> DB : SELECT BulkPurchaseOrders\nWHERE SupplierId = current
+DB --> API : Historique des commandes
+API --> Prod : Liste des commandes\n+ statuts + montants
 
 @enduml
